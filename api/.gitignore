@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Wrangler
+.wrangler/
+
+# Local secrets - DO NOT COMMIT
+.dev.vars
+
+# Logs
+*.log
+
+# OS files
+.DS_Store

@@ -1,0 +1,37 @@
+# ============================================================
+# Required Secrets
+# ============================================================
+
+JWT_SECRET=your-jwt-secret-here
+OPENAI_API_KEY=sk-your-openai-api-key
+ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+API_BASE_URL=http://localhost:8787
+
+# ============================================================
+# Optional — AI Provider Selection
+# ============================================================
+
+# Gemini voice provider (alternative to OpenAI)
+# GEMINI_API_KEY=
+
+# ============================================================
+# Optional — Deepgram Parallel ASR
+# ============================================================
+
+# Enables parallel speech recognition alongside OpenAI
+# DEEPGRAM_API_KEY=
+
+# ============================================================
+# Optional — ElevenLabs TTS
+# ============================================================
+
+# Enables low-latency TTS (requires both API key and voice ID)
+# ELEVENLABS_API_KEY=
+# ELEVENLABS_VOICE_ID=
+
+# ============================================================
+# Optional — Observability
+# ============================================================
+
+# Sentry error tracking (disabled when not set)
+# SENTRY_DSN=

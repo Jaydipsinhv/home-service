@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Loqua Voice Agent - Test Console</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #1a1d27;
+      --surface2: #232733;
+      --border: #2e3345;
+      --text: #e4e6ef;
+      --text-dim: #8b8fa3;
+      --accent: #6366f1;
+      --accent-hover: #818cf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --yellow: #eab308;
+      --orange: #f97316;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Header */
+    .header {
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .header h1 {
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .header .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 12px;
+      background: var(--surface2);
+      color: var(--text-dim);
+      border: 1px solid var(--border);
+    }
+
+    /* Layout */
+    .layout {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    /* Left Panel - Config */
+    .panel-left {
+      width: 320px;
+      border-right: 1px solid var(--border);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      overflow-y: auto;
+    }
+
+    .section-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--text-dim);
+      margin-bottom: 8px;
+    }
+
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .form-group label {
+      font-size: 12px;
+      color: var(--text-dim);
+    }
+    .form-group input, .form-group select {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+    }
+    .form-group input:focus, .form-group select:focus {
+      border-color: var(--accent);
+    }
+
+    /* Call Button */
+    .call-btn {
+      width: 100%;
+      padding: 12px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .call-btn.start {
+      background: var(--green);
+      color: #fff;
+    }
+    .call-btn.start:hover { background: #16a34a; }
+    .call-btn.end {
+      background: var(--red);
+      color: #fff;
+    }
+    .call-btn.end:hover { background: #dc2626; }
+    .call-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* Status Indicator */
+    .status-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--surface2);
+      font-size: 13px;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-dim);
+      flex-shrink: 0;
+    }
+    .status-dot.idle { background: var(--text-dim); }
+    .status-dot.connecting { background: var(--yellow); animation: pulse 1s infinite; }
+    .status-dot.connected { background: var(--green); }
+    .status-dot.speaking { background: var(--orange); animation: pulse 0.5s infinite; }
+    .status-dot.error { background: var(--red); }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+
+    /* Timer */
+    .timer {
+      font-family: 'SF Mono', 'Fira Code', monospace;
+      font-size: 28px;
+      font-weight: 300;
+      text-align: center;
+      color: var(--text-dim);
+      padding: 8px 0;
+    }
+    .timer.active { color: var(--text); }
+
+    /* Audio Levels */
+    .levels {
+      display: flex;
+      gap: 12px;
+      padding: 8px 0;
+    }
+    .level-group {
+      flex: 1;
+    }
+    .level-label {
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-bottom: 4px;
+    }
+    .level-bar-bg {
+      height: 4px;
+      border-radius: 2px;
+      background: var(--surface2);
+      overflow: hidden;
+    }
+    .level-bar {
+      height: 100%;
+      border-radius: 2px;
+      transition: width 0.1s;
+      width: 0%;
+    }
+    .level-bar.mic { background: var(--green); }
+    .level-bar.ai { background: var(--accent); }
+
+    /* Center Panel - Call Log */
+    .panel-center {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+    .panel-center .section-title {
+      padding: 16px 20px 8px;
+    }
+
+    .log-container {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0 20px 20px;
+    }
+    .log-entry {
+      padding: 8px 12px;
+      margin-bottom: 4px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-family: 'SF Mono', 'Fira Code', monospace;
+      line-height: 1.5;
+    }
+    .log-entry.system {
+      color: var(--text-dim);
+      font-style: italic;
+    }
+    .log-entry.sent {
+      background: rgba(99, 102, 241, 0.1);
+      border-left: 3px solid var(--accent);
+    }
+    .log-entry.received {
+      background: rgba(34, 197, 94, 0.1);
+      border-left: 3px solid var(--green);
+    }
+    .log-entry.error {
+      background: rgba(239, 68, 68, 0.1);
+      border-left: 3px solid var(--red);
+      color: var(--red);
+    }
+    .log-entry.ai-speech {
+      background: rgba(249, 115, 22, 0.08);
+      border-left: 3px solid var(--orange);
+    }
+    .log-time {
+      color: var(--text-dim);
+      font-size: 11px;
+      margin-right: 8px;
+    }
+    .log-type {
+      font-weight: 600;
+      margin-right: 6px;
+    }
+
+    /* Right Panel - State */
+    .panel-right {
+      width: 340px;
+      border-left: 1px solid var(--border);
+      padding: 20px;
+      overflow-y: auto;
+    }
+    .state-block {
+      margin-bottom: 16px;
+    }
+    .state-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 4px 0;
+      font-size: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .state-key { color: var(--text-dim); }
+    .state-val { color: var(--text); font-weight: 500; max-width: 180px; text-align: right; word-break: break-all; }
+    .state-val.empty { color: var(--text-dim); font-style: italic; }
+
+    /* Transcript */
+    .transcript-container {
+      margin-top: 12px;
+    }
+    .transcript-entry {
+      padding: 6px 10px;
+      margin-bottom: 4px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .transcript-entry.user {
+      background: rgba(99, 102, 241, 0.1);
+      text-align: right;
+    }
+    .transcript-entry.ai {
+      background: rgba(34, 197, 94, 0.08);
+    }
+    .transcript-entry .speaker {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-dim);
+      margin-bottom: 2px;
+    }
+  </style>
+</head>
+<body>
+
+<div class="header">
+  <h1>Loqua Voice Agent</h1>
+  <span class="badge">Test Console</span>
+  <span class="badge" id="providerBadge">OpenAI Realtime</span>
+</div>
+
+<div class="layout">
+  <!-- Left Panel: Config + Controls -->
+  <div class="panel-left">
+    <div>
+      <div class="section-title">Connection</div>
+      <div class="form-group">
+        <label>API Server</label>
+        <input type="text" id="apiUrl" value="http://localhost:8787">
+      </div>
+      <div class="form-group">
+        <label>Public Key</label>
+        <input type="text" id="publicKey" value="pk_acme_web_test">
+      </div>
+    </div>
+
+    <div class="status-bar">
+      <div class="status-dot" id="statusDot"></div>
+      <span id="statusText">Idle</span>
+    </div>
+
+    <div class="timer" id="timer">00:00</div>
+
+    <button class="call-btn start" id="callBtn" onclick="toggleCall()">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z"/></svg>
+      Start Call
+    </button>
+
+    <div class="levels">
+      <div class="level-group">
+        <div class="level-label">Mic Level</div>
+        <div class="level-bar-bg"><div class="level-bar mic" id="micLevel"></div></div>
+      </div>
+      <div class="level-group">
+        <div class="level-label">AI Audio</div>
+        <div class="level-bar-bg"><div class="level-bar ai" id="aiLevel"></div></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-title">Session Info</div>
+      <div class="state-block" id="sessionInfo">
+        <div class="state-row"><span class="state-key">Session ID</span><span class="state-val empty" id="sessionId">-</span></div>
+        <div class="state-row"><span class="state-key">Entity</span><span class="state-val empty" id="entityName">-</span></div>
+        <div class="state-row"><span class="state-key">WS State</span><span class="state-val empty" id="wsState">-</span></div>
+        <div class="state-row"><span class="state-key">Audio Chunks</span><span class="state-val" id="audioChunks">0 sent / 0 recv</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Center Panel: Event Log -->
+  <div class="panel-center">
+    <div class="section-title">Event Log</div>
+    <div class="log-container" id="logContainer"></div>
+  </div>
+
+  <!-- Right Panel: Transcript -->
+  <div class="panel-right">
+    <div class="section-title">Live Transcript</div>
+    <div class="transcript-container" id="transcriptContainer">
+      <div style="color: var(--text-dim); font-size: 12px; padding: 8px;">Start a call to see the conversation...</div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ============================================
+// State
+// ============================================
+let state = 'idle'; // idle | connecting | connected | ending | ended | error
+let ws = null;
+let sessionId = null;
+let audioContext = null;
+let micStream = null;
+let micSource = null;
+let pcmWorker = null;
+let timerInterval = null;
+let callStartTime = null;
+let audioChunksSent = 0;
+let audioChunksRecv = 0;
+let isAiSpeaking = false;
+let nextPlayTime = 0;
+let pendingMarks = [];
+let analyser = null;
+let micAnalyser = null;
+let levelInterval = null;
+
+// ============================================
+// UI Helpers
+// ============================================
+function $(id) { return document.getElementById(id); }
+
+function setStatus(s, text) {
+  state = s;
+  $('statusDot').className = 'status-dot ' + s;
+  $('statusText').textContent = text;
+
+  const btn = $('callBtn');
+  if (s === 'idle' || s === 'ended' || s === 'error') {
+    btn.className = 'call-btn start';
+    btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z"/></svg> Start Call';
+    btn.disabled = false;
+  } else if (s === 'connecting') {
+    btn.disabled = true;
+    btn.innerHTML = 'Connecting...';
+  } else if (s === 'connected') {
+    btn.className = 'call-btn end';
+    btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.68 13.31a16 16 0 003.41 2.6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07M3.41 2.35L2 3.76l2.82 2.82A19.79 19.79 0 002.12 15.21 2 2 0 004.11 17h0a2 2 0 012-1.72M21 3L3 21"/></svg> End Call';
+    btn.disabled = false;
+  } else if (s === 'ending') {
+    btn.disabled = true;
+    btn.innerHTML = 'Ending...';
+  }
+}
+
+function log(type, message, data) {
+  const container = $('logContainer');
+  const entry = document.createElement('div');
+  const time = new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 1 });
+
+  entry.className = 'log-entry ' + type;
+  let html = `<span class="log-time">${time}</span>`;
+
+  if (type === 'sent') html += '<span class="log-type" style="color:var(--accent)">TX</span>';
+  else if (type === 'received') html += '<span class="log-type" style="color:var(--green)">RX</span>';
+  else if (type === 'error') html += '<span class="log-type">ERR</span>';
+  else if (type === 'ai-speech') html += '<span class="log-type" style="color:var(--orange)">AI</span>';
+  else html += '<span class="log-type">SYS</span>';
+
+  html += message;
+  if (data) html += ` <span style="color:var(--text-dim)">${typeof data === 'string' ? data : JSON.stringify(data)}</span>`;
+
+  entry.innerHTML = html;
+  container.appendChild(entry);
+  container.scrollTop = container.scrollHeight;
+}
+
+function addTranscript(speaker, text) {
+  const container = $('transcriptContainer');
+  // Remove placeholder
+  if (container.querySelector('div[style]')) container.innerHTML = '';
+
+  const entry = document.createElement('div');
+  entry.className = 'transcript-entry ' + (speaker === 'user' ? 'user' : 'ai');
+  entry.innerHTML = `<div class="speaker">${speaker === 'user' ? 'You' : 'Alex (AI)'}</div>${text}`;
+  container.appendChild(entry);
+  container.scrollTop = container.scrollHeight;
+}
+
+function updateTimer() {
+  if (!callStartTime) return;
+  const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
+  const min = String(Math.floor(elapsed / 60)).padStart(2, '0');
+  const sec = String(elapsed % 60).padStart(2, '0');
+  $('timer').textContent = `${min}:${sec}`;
+}
+
+function updateAudioStats() {
+  $('audioChunks').textContent = `${audioChunksSent} sent / ${audioChunksRecv} recv`;
+}
+
+// ============================================
+// Audio Encoding/Decoding
+// ============================================
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToArrayBuffer(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+// ============================================
+// Audio Playback
+// ============================================
+function playAudioChunk(base64Audio, sampleRate) {
+  if (!audioContext) return;
+
+  const arrayBuffer = base64ToArrayBuffer(base64Audio);
+  const int16 = new Int16Array(arrayBuffer);
+  const float32 = new Float32Array(int16.length);
+
+  for (let i = 0; i < int16.length; i++) {
+    float32[i] = int16[i] / 32768;
+  }
+
+  const audioBuffer = audioContext.createBuffer(1, float32.length, sampleRate || 24000);
+  audioBuffer.getChannelData(0).set(float32);
+
+  const source = audioContext.createBufferSource();
+  source.buffer = audioBuffer;
+
+  // Connect to analyser for AI level visualization
+  if (analyser) {
+    source.connect(analyser);
+    analyser.connect(audioContext.destination);
+  } else {
+    source.connect(audioContext.destination);
+  }
+
+  const now = audioContext.currentTime;
+  if (nextPlayTime < now) nextPlayTime = now;
+
+  source.start(nextPlayTime);
+  nextPlayTime += audioBuffer.duration;
+
+  if (!isAiSpeaking) {
+    isAiSpeaking = true;
+    $('statusDot').className = 'status-dot speaking';
+    $('statusText').textContent = 'AI Speaking...';
+  }
+
+  source.onended = () => {
+    // Check if this was the last queued chunk
+    if (audioContext && audioContext.currentTime >= nextPlayTime - 0.05) {
+      isAiSpeaking = false;
+      if (state === 'connected') {
+        $('statusDot').className = 'status-dot connected';
+        $('statusText').textContent = 'Connected - Listening';
+      }
+      // Send any pending marks
+      for (const mark of pendingMarks) {
+        sendWs({ type: 'mark', name: mark });
+      }
+      pendingMarks = [];
+    }
+  };
+}
+
+// ============================================
+// WebSocket
+// ============================================
+function sendWs(msg) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+function handleWsMessage(event) {
+  let msg;
+  try {
+    msg = JSON.parse(event.data);
+  } catch {
+    log('error', 'Invalid JSON from server');
+    return;
+  }
+
+  switch (msg.type) {
+    case 'session.ready':
+      setStatus('connected', 'Connected - Listening');
+      $('timer').classList.add('active');
+      callStartTime = Date.now();
+      timerInterval = setInterval(updateTimer, 1000);
+      log('received', 'Session ready');
+      break;
+
+    case 'audio.data':
+      audioChunksRecv++;
+      updateAudioStats();
+      playAudioChunk(msg.audio, msg.sampleRate);
+      break;
+
+    case 'mark':
+      pendingMarks.push(msg.name);
+      log('received', `Mark: ${msg.name}`);
+      break;
+
+    case 'transcript':
+      // Some providers send transcript events
+      if (msg.role === 'user') {
+        addTranscript('user', msg.text);
+        log('received', `User: "${msg.text}"`);
+      } else if (msg.role === 'assistant') {
+        addTranscript('ai', msg.text);
+        log('ai-speech', `"${msg.text}"`);
+      }
+      break;
+
+    case 'response.text':
+    case 'ai.text':
+      addTranscript('ai', msg.text || msg.content);
+      log('ai-speech', `"${msg.text || msg.content}"`);
+      break;
+
+    case 'user.transcript':
+      addTranscript('user', msg.text || msg.transcript);
+      log('received', `User: "${msg.text || msg.transcript}"`);
+      break;
+
+    case 'call.ending':
+      setStatus('ending', 'Call ending...');
+      log('received', 'Call ending');
+      break;
+
+    case 'session.ended':
+      setStatus('ended', 'Call ended');
+      log('received', 'Session ended');
+      cleanup();
+      break;
+
+    case 'status':
+      log('system', `Status: ${msg.status}`);
+      break;
+
+    case 'error':
+      log('error', `${msg.code || 'Error'}: ${msg.message}`);
+      break;
+
+    case 'connection_issue':
+      log('error', `Connection issue: ${msg.message}`);
+      break;
+
+    case 'orchestration.state':
+      // State updates from the orchestration engine
+      if (msg.step) log('system', `Step: ${msg.step}`);
+      if (msg.intent) log('system', `Intent: ${msg.intent}`);
+      break;
+
+    default:
+      log('received', `${msg.type}`, msg);
+  }
+}
+
+// ============================================
+// Microphone Setup
+// ============================================
+async function setupMicrophone() {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        sampleRate: 24000,
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
+
+    audioContext = new AudioContext({ sampleRate: 24000 });
+
+    // AI audio analyser
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 256;
+
+    // Mic analyser for levels
+    micAnalyser = audioContext.createAnalyser();
+    micAnalyser.fftSize = 256;
+
+    micSource = audioContext.createMediaStreamSource(micStream);
+    micSource.connect(micAnalyser);
+
+    // PCM AudioWorklet
+    const processorCode = `
+class PCMProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.buffer = new Float32Array(0);
+  }
+  process(inputs, outputs, parameters) {
+    const input = inputs[0];
+    if (input.length > 0) {
+      const channelData = input[0];
+      const newBuffer = new Float32Array(this.buffer.length + channelData.length);
+      newBuffer.set(this.buffer);
+      newBuffer.set(channelData, this.buffer.length);
+      this.buffer = newBuffer;
+      const chunkSize = 480;
+      while (this.buffer.length >= chunkSize) {
+        const chunk = this.buffer.slice(0, chunkSize);
+        this.buffer = this.buffer.slice(chunkSize);
+        const pcm16 = new Int16Array(chunk.length);
+        for (let i = 0; i < chunk.length; i++) {
+          const s = Math.max(-1, Math.min(1, chunk[i]));
+          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        this.port.postMessage({ type: 'audio', buffer: pcm16.buffer }, [pcm16.buffer]);
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('pcm-processor', PCMProcessor);
+`;
+    const blob = new Blob([processorCode], { type: 'application/javascript' });
+    const url = URL.createObjectURL(blob);
+    await audioContext.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+
+    pcmWorker = new AudioWorkletNode(audioContext, 'pcm-processor');
+    micSource.connect(pcmWorker);
+
+    pcmWorker.port.onmessage = (e) => {
+      if (e.data.type === 'audio' && !isAiSpeaking && ws && ws.readyState === WebSocket.OPEN) {
+        const base64 = arrayBufferToBase64(e.data.buffer);
+        sendWs({ type: 'audio.data', audio: base64 });
+        audioChunksSent++;
+        if (audioChunksSent % 50 === 0) updateAudioStats();
+      }
+    };
+
+    // Audio level monitoring
+    const micData = new Uint8Array(micAnalyser.frequencyBinCount);
+    const aiData = new Uint8Array(analyser.frequencyBinCount);
+
+    levelInterval = setInterval(() => {
+      micAnalyser.getByteFrequencyData(micData);
+      let micSum = 0;
+      for (let i = 0; i < micData.length; i++) micSum += micData[i];
+      const micAvg = micSum / micData.length;
+      $('micLevel').style.width = Math.min(100, micAvg * 1.5) + '%';
+
+      if (isAiSpeaking) {
+        analyser.getByteFrequencyData(aiData);
+        let aiSum = 0;
+        for (let i = 0; i < aiData.length; i++) aiSum += aiData[i];
+        const aiAvg = aiSum / aiData.length;
+        $('aiLevel').style.width = Math.min(100, aiAvg * 1.5) + '%';
+      } else {
+        $('aiLevel').style.width = '0%';
+      }
+    }, 50);
+
+    log('system', 'Microphone ready (24kHz, PCM16)');
+    return true;
+  } catch (err) {
+    log('error', 'Microphone access denied: ' + err.message);
+    return false;
+  }
+}
+
+// ============================================
+// Call Flow
+// ============================================
+async function startCall() {
+  const apiUrl = $('apiUrl').value.replace(/\/$/, '');
+  const publicKey = $('publicKey').value;
+
+  if (!publicKey) {
+    log('error', 'Enter a public key');
+    return;
+  }
+
+  setStatus('connecting', 'Connecting...');
+  audioChunksSent = 0;
+  audioChunksRecv = 0;
+  updateAudioStats();
+
+  // Step 1: Setup microphone
+  log('system', 'Requesting microphone access...');
+  const micOk = await setupMicrophone();
+  if (!micOk) {
+    setStatus('error', 'Microphone denied');
+    return;
+  }
+
+  // Step 2: Create session
+  log('system', `Creating session via ${apiUrl}/widget/session/${publicKey}`);
+  try {
+    const res = await fetch(`${apiUrl}/widget/session/${publicKey}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    sessionId = data.sessionId;
+    $('sessionId').textContent = sessionId.slice(0, 8) + '...';
+    $('sessionId').classList.remove('empty');
+    $('entityName').textContent = data.entityName || '-';
+    $('entityName').classList.remove('empty');
+
+    log('received', `Session created: ${sessionId}`);
+    log('system', `WS URL: ${data.wsUrl}`);
+
+    // Step 3: Connect WebSocket
+    ws = new WebSocket(data.wsUrl);
+    $('wsState').textContent = 'CONNECTING';
+
+    ws.onopen = () => {
+      $('wsState').textContent = 'OPEN';
+      log('system', 'WebSocket connected');
+
+      // Send session.start
+      sendWs({ type: 'session.start', sessionId });
+      log('sent', 'session.start');
+    };
+
+    ws.onmessage = handleWsMessage;
+
+    ws.onerror = (e) => {
+      log('error', 'WebSocket error');
+      $('wsState').textContent = 'ERROR';
+    };
+
+    ws.onclose = (e) => {
+      $('wsState').textContent = 'CLOSED';
+      log('system', `WebSocket closed (code: ${e.code})`);
+      if (state === 'connected' || state === 'connecting') {
+        setStatus('error', 'Connection lost');
+        cleanup();
+      }
+    };
+
+  } catch (err) {
+    log('error', 'Session creation failed: ' + err.message);
+    setStatus('error', 'Connection failed');
+    cleanup();
+  }
+}
+
+function endCall() {
+  setStatus('ending', 'Ending call...');
+  log('sent', 'session.end');
+  sendWs({ type: 'session.end' });
+
+  // Timeout cleanup in case server doesn't respond
+  setTimeout(() => {
+    if (state === 'ending') {
+      setStatus('ended', 'Call ended');
+      cleanup();
+    }
+  }, 5000);
+}
+
+function toggleCall() {
+  if (state === 'idle' || state === 'ended' || state === 'error') {
+    startCall();
+  } else if (state === 'connected') {
+    endCall();
+  }
+}
+
+function cleanup() {
+  // Stop timer
+  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+  if (levelInterval) { clearInterval(levelInterval); levelInterval = null; }
+
+  // Stop mic
+  if (micStream) {
+    micStream.getTracks().forEach(t => t.stop());
+    micStream = null;
+  }
+  if (pcmWorker) { pcmWorker.disconnect(); pcmWorker = null; }
+  if (micSource) { micSource.disconnect(); micSource = null; }
+
+  // Close audio context
+  if (audioContext) {
+    audioContext.close().catch(() => {});
+    audioContext = null;
+  }
+  analyser = null;
+  micAnalyser = null;
+
+  // Close WS
+  if (ws) {
+    ws.onclose = null;
+    ws.close();
+    ws = null;
+  }
+
+  // Reset state
+  isAiSpeaking = false;
+  nextPlayTime = 0;
+  pendingMarks = [];
+  callStartTime = null;
+
+  $('micLevel').style.width = '0%';
+  $('aiLevel').style.width = '0%';
+  $('timer').classList.remove('active');
+}
+
+// Keyboard shortcut: Space to toggle call
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && e.target === document.body) {
+    e.preventDefault();
+    toggleCall();
+  }
+});
+
+// Initial log
+log('system', 'Test console ready. Press Start Call or hit Space.');
+log('system', 'Make sure the dev server is running: cd api && npm run dev');
+</script>
+</body>
+</html>

@@ -1,0 +1,752 @@
+import { createLogger } from '../../../utils/logger.js';
+import { calculateRealtimeCost } from '../../../utils/pricing.js';
+import { OpenAIConnectionService } from '../services/openai-connection.service.js';
+import { OpenAIMessageHandlerService } from '../services/openai-message-handler.service.js';
+import { DataCaptureService } from '../services/data-capture.service.js';
+import { ConversationRecorderService } from '../services/recording/conversation-recorder.service.js';
+import { TranscriptService } from '../services/transcript.service.js';
+import { SummaryService } from '../services/summary.service.js';
+import { CallHistoryRepository } from '../repository/call-history.repository.js';
+import {
+  getCaptureCustomerDataTool,
+  getEndCallTool,
+  getSearchKnowledgeBaseTool
+} from '../function-tools.js';
+
+const FILE = 'features/call-session/durable-objects/call-session.do.js';
+const logger = createLogger(FILE);
+
+/**
+ * Default configuration for web calls
+ */
+const DEFAULT_CONFIG = {
+  model: 'gpt-4o-mini-realtime-preview',
+  voice: 'alloy',
+  temperature: 0.8,
+  maxResponseOutputTokens: 4096,
+  systemPrompt: 'You are a helpful AI assistant. Be conversational and friendly.',
+  turnDetection: {
+    type: 'server_vad',
+    threshold: 0.5,
+    prefix_padding_ms: 300,
+    silence_duration_ms: 500,
+    create_response: true
+  }
+};
+
+/**
+ * CallSession - Durable Object for managing browser-based WebSocket call sessions
+ *
+ * Handles direct WebSocket connections from browser clients,
+ * connecting them to OpenAI Realtime API with PCM16 audio format.
+ */
+export class CallSession {
+  constructor(state: DurableObjectState, env: any) {
+    this.state = state;
+    this.env = env;
+
+    // Session identification
+    this.sessionId = null;
+    this.entityId = null;
+    this.organizationId = null;
+
+    // Configuration
+    this.entity = null;
+    this.agent = null;
+
+    // WebSocket connections
+    this.browserWs = null;
+    this.openaiWs = null;
+
+    // State flags
+    this.isWarmed = false;
+    this.isConnected = false;
+    this.isCleanedUp = false;
+
+    // Call tracking
+    this.callStartTime = null;
+
+    // Services
+    this.openaiConnection = null;
+    this.openaiMessageHandler = null;
+    this.dataCaptureService = null;
+    this.conversationRecorder = null;
+    this.callHistoryRepository = null;
+  }
+
+  /**
+   * Handle incoming requests to this Durable Object
+   */
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    // Extract sessionId from path
+    const pathParts = url.pathname.split('/').filter(Boolean);
+    this.sessionId = pathParts[pathParts.length - 1];
+
+    // WebSocket upgrade request
+    if (request.headers.get('Upgrade') === 'websocket') {
+      // Extract entityId from query params (set by widget route)
+      this.entityId = url.searchParams.get('entityId');
+      this.organizationId = url.searchParams.get('organizationId');
+
+      if (!this.entityId) {
+        logger.error('fetch', 'Missing entityId', { sessionId: this.sessionId });
+        return new Response('Bad Request - Missing entityId', { status: 400 });
+      }
+
+      return this.handleWebSocketUpgrade(request);
+    }
+
+    // Status endpoint
+    if (url.pathname.endsWith('/status')) {
+      return this.handleStatus();
+    }
+
+    return new Response('Not Found', { status: 404 });
+  }
+
+  /**
+   * Handle WebSocket upgrade from browser
+   */
+  async handleWebSocketUpgrade(_request) {
+    try {
+      logger.info('handleWebSocketUpgrade', 'Browser WebSocket connecting', {
+        sessionId: this.sessionId,
+        entityId: this.entityId
+      });
+
+      const webSocketPair = new WebSocketPair();
+      const [client, server] = Object.values(webSocketPair);
+
+      this.browserWs = server;
+      this.browserWs.accept();
+
+      this.browserWs.addEventListener('message', this.handleBrowserMessage.bind(this));
+      this.browserWs.addEventListener('close', this.handleBrowserClose.bind(this));
+      this.browserWs.addEventListener('error', (e) => {
+        logger.error('handleWebSocketUpgrade', e, { message: 'Browser WebSocket error', sessionId: this.sessionId });
+      });
+
+      return new Response(null, {
+        status: 101,
+        webSocket: client
+      });
+
+    } catch (error) {
+      logger.error('handleWebSocketUpgrade', error, {
+        message: 'WebSocket upgrade failed',
+        sessionId: this.sessionId
+      });
+      return new Response('WebSocket upgrade failed', { status: 500 });
+    }
+  }
+
+  /**
+   * Handle incoming messages from browser
+   */
+  async handleBrowserMessage(event) {
+    try {
+      const message = JSON.parse(event.data);
+
+      switch (message.type) {
+        case 'session.start':
+          await this.handleSessionStart(message);
+          break;
+
+        case 'audio.data':
+          this.handleAudioData(message);
+          break;
+
+        case 'session.end':
+          await this.handleSessionEnd(message);
+          break;
+
+        case 'mark':
+          // Browser sends mark back when audio finishes playing
+          this.handleBrowserMark(message.name);
+          break;
+
+        default:
+          logger.warn('handleBrowserMessage', 'Unknown message type', {
+            sessionId: this.sessionId,
+            type: message.type
+          });
+      }
+    } catch (error) {
+      logger.error('handleBrowserMessage', error, {
+        message: 'Failed to handle browser message',
+        sessionId: this.sessionId
+      });
+      this.sendToBrowser({
+        type: 'error',
+        code: 'MESSAGE_ERROR',
+        message: 'Failed to process message'
+      });
+    }
+  }
+
+  /**
+   * Handle session start from browser
+   */
+  async handleSessionStart(_message) {
+    this.callStartTime = new Date();
+    this.isConnected = true;
+
+    logger.info('handleSessionStart', 'Session starting', {
+      sessionId: this.sessionId,
+      entityId: this.entityId
+    });
+
+    try {
+      // Load entity and agent configuration
+      await this.loadConfiguration();
+
+      // Initialize services
+      await this.initializeServices();
+
+      // Connect to OpenAI
+      await this.connectToOpenAI();
+
+      // Create call history record
+      await this.createCallRecord();
+
+      // Send ready message to browser
+      this.sendToBrowser({
+        type: 'session.ready',
+        sessionId: this.sessionId
+      });
+
+      // Trigger initial AI greeting
+      if (this.openaiConnection && this.openaiWs) {
+        this.openaiConnection.createResponse(this.openaiWs);
+      }
+
+      logger.success('handleSessionStart', 'Session started', { sessionId: this.sessionId });
+
+    } catch (error) {
+      logger.error('handleSessionStart', error, {
+        message: 'Session start failed',
+        sessionId: this.sessionId,
+        stack: error.stack
+      });
+      this.sendToBrowser({
+        type: 'error',
+        code: 'SESSION_START_FAILED',
+        message: error.message || 'Failed to start session'
+      });
+    }
+  }
+
+  /**
+   * Load entity and agent configuration from database
+   */
+  async loadConfiguration() {
+    if (!this.entityId) {
+      logger.warn('loadConfiguration', 'No entityId - using defaults', { sessionId: this.sessionId });
+      return;
+    }
+
+    try {
+      // Load entity
+      const entityResult = await this.env.DB.prepare(`
+        SELECT e.*, a.prompt as agent_prompt, a.name as agent_name
+        FROM entities e
+        LEFT JOIN agents a ON a.organization_id = e.organization_id AND a.status = 'active'
+        WHERE e.id = ?
+      `).bind(this.entityId).first();
+
+      if (entityResult) {
+        this.entity = entityResult;
+        this.organizationId = entityResult.organization_id;
+
+        if (entityResult.agent_prompt) {
+          this.agent = {
+            name: entityResult.agent_name,
+            prompt: entityResult.agent_prompt
+          };
+        }
+      }
+
+      logger.success('loadConfiguration', 'Configuration loaded', {
+        sessionId: this.sessionId,
+        entityId: this.entityId,
+        hasAgent: !!this.agent
+      });
+
+    } catch (error) {
+      logger.error('loadConfiguration', error, { sessionId: this.sessionId });
+    }
+  }
+
+  /**
+   * Initialize services
+   */
+  async initializeServices() {
+    // Initialize repositories
+    this.callHistoryRepository = new CallHistoryRepository(this.env.DB);
+
+    // Initialize data capture service
+    this.dataCaptureService = new DataCaptureService(this.sessionId, []);
+
+    // Initialize conversation recorder (for audio recording)
+    if (this.env.R2_BUCKET) {
+      this.conversationRecorder = new ConversationRecorderService(
+        this.sessionId,
+        this.env.R2_BUCKET,
+        24000 // 24kHz sample rate for web calls
+      );
+      logger.info('initializeServices', 'Conversation recorder initialized', { sessionId: this.sessionId });
+    } else {
+      logger.warn('initializeServices', 'R2_BUCKET not available - recording disabled', { sessionId: this.sessionId });
+    }
+
+    logger.info('initializeServices', 'Services initialized', { sessionId: this.sessionId });
+  }
+
+  /**
+   * Connect to OpenAI Realtime API
+   */
+  async connectToOpenAI() {
+    this.openaiConnection = new OpenAIConnectionService(this.env);
+
+    // Connect to OpenAI
+    this.openaiWs = await this.openaiConnection.connect({
+      api_key: this.env.OPENAI_API_KEY,
+      model: DEFAULT_CONFIG.model
+    });
+    this.isWarmed = true;
+
+    // Initialize message handler
+    this.openaiMessageHandler = new OpenAIMessageHandlerService(
+      this.sessionId,
+      {
+        onAudioReceived: (audio) => {
+          // Send audio to browser
+          this.sendToBrowser({
+            type: 'audio.data',
+            audio: audio,
+            timestamp: Date.now()
+          });
+
+          // Record AI audio
+          if (this.conversationRecorder) {
+            this.conversationRecorder.addAIAudio(audio);
+          }
+        },
+        onDataCaptured: (field, value, callId) => this.handleDataCapture(field, value, callId),
+        onFunctionCall: (name, args, callId) => this.handleFunctionCall(name, args, callId),
+        onCallEndRequested: (reason, _farewell) => {
+          logger.info('connectToOpenAI', 'AI requested call end', { sessionId: this.sessionId, reason });
+          this.endSession('ai_ended');
+        },
+        onMarkQueued: (markName) => {
+          // Send mark to browser
+          this.sendToBrowser({ type: 'mark', name: markName });
+          if (markName && markName.startsWith('farewell-')) {
+            this.sendToBrowser({ type: 'call.ending' });
+          }
+        },
+        onAISpeakingStateChanged: (isSpeaking) => {
+          if (this.conversationRecorder) {
+            this.conversationRecorder.setAISpeaking(isSpeaking);
+          }
+        },
+        onError: (error) => {
+          logger.error('connectToOpenAI', error, { sessionId: this.sessionId });
+        }
+      }
+    );
+
+    this.openaiMessageHandler.init(this.openaiWs);
+
+    // Configure session with PCM16 format
+    await this.configureSession();
+
+    logger.success('connectToOpenAI', 'OpenAI connected', { sessionId: this.sessionId });
+  }
+
+  /**
+   * Configure OpenAI session for web (PCM16 audio)
+   */
+  async configureSession() {
+    const systemPrompt = this.agent?.prompt || DEFAULT_CONFIG.systemPrompt;
+    const voice = DEFAULT_CONFIG.voice;
+
+    logger.info('configureSession', 'Configuring OpenAI session', {
+      sessionId: this.sessionId,
+      hasAgent: !!this.agent,
+      promptLength: systemPrompt?.length,
+      voice
+    });
+
+    await this.openaiConnection.configureSession(this.openaiWs, {
+      instructions: systemPrompt,
+      voice: voice,
+      temperature: DEFAULT_CONFIG.temperature,
+      maxOutputTokens: DEFAULT_CONFIG.maxResponseOutputTokens,
+      turnDetection: DEFAULT_CONFIG.turnDetection,
+      tools: this.buildFunctionTools(),
+      inputAudioFormat: 'pcm16',
+      outputAudioFormat: 'pcm16'
+    });
+  }
+
+  /**
+   * Build function tools for OpenAI
+   */
+  buildFunctionTools() {
+    return [
+      getCaptureCustomerDataTool(),
+      getSearchKnowledgeBaseTool(),
+      getEndCallTool()
+    ];
+  }
+
+  /**
+   * Handle audio data from browser
+   */
+  handleAudioData(message) {
+    if (!this.openaiWs || !this.isWarmed) {
+      return;
+    }
+
+    const base64Audio = message.audio;
+    if (base64Audio && this.openaiConnection) {
+      this.openaiConnection.sendAudio(this.openaiWs, base64Audio);
+
+      // Record user audio
+      if (this.conversationRecorder) {
+        this.conversationRecorder.addUserAudio(base64Audio);
+      }
+    }
+  }
+
+  /**
+   * Handle data capture from AI
+   */
+  async handleDataCapture(field, value, callId) {
+    if (!this.dataCaptureService) return;
+
+    this.dataCaptureService.captureField(field, value);
+
+    // Send success response to OpenAI
+    if (this.openaiWs && this.openaiWs.readyState === 1) {
+      this.openaiConnection.sendConversationItem(this.openaiWs, {
+        type: 'function_call_output',
+        call_id: callId,
+        output: JSON.stringify({
+          success: true,
+          field: field,
+          message: `Successfully captured ${field}`
+        })
+      });
+      this.openaiConnection.createResponse(this.openaiWs);
+    }
+  }
+
+  /**
+   * Handle function calls from OpenAI
+   */
+  async handleFunctionCall(name, args, callId) {
+    logger.info('handleFunctionCall', 'Function call', { sessionId: this.sessionId, name });
+
+    let result = { success: false, message: 'Unknown function' };
+
+    switch (name) {
+      case 'end_call':
+        result = { success: true, message: 'Call will end' };
+        this.sendToBrowser({ type: 'call.ending' });
+        setTimeout(() => this.endSession('ai_ended'), 2000);
+        break;
+
+      case 'search_knowledge_base':
+        result = { success: false, message: 'Knowledge base not configured' };
+        break;
+    }
+
+    // Send result to OpenAI
+    if (this.openaiWs && this.openaiWs.readyState === 1) {
+      this.openaiConnection.sendConversationItem(this.openaiWs, {
+        type: 'function_call_output',
+        call_id: callId,
+        output: JSON.stringify(result)
+      });
+      this.openaiConnection.createResponse(this.openaiWs);
+    }
+  }
+
+  /**
+   * Handle browser mark confirmation
+   */
+  handleBrowserMark(markName) {
+    logger.info('handleBrowserMark', 'Mark received', { sessionId: this.sessionId, markName });
+    if (this.openaiMessageHandler) {
+      this.openaiMessageHandler.handleMark(markName);
+    }
+  }
+
+  /**
+   * Handle session end request from browser
+   */
+  async handleSessionEnd(message) {
+    logger.info('handleSessionEnd', 'Session ending', {
+      sessionId: this.sessionId,
+      reason: message.reason || 'user_hangup'
+    });
+    await this.endSession('user_hangup');
+  }
+
+  /**
+   * Handle browser WebSocket close
+   */
+  async handleBrowserClose() {
+    logger.info('handleBrowserClose', 'Browser disconnected', { sessionId: this.sessionId });
+    if (this.isConnected && !this.isCleanedUp) {
+      await this.endSession('browser_disconnect');
+    }
+  }
+
+  /**
+   * Create call history record
+   */
+  async createCallRecord() {
+    if (!this.callHistoryRepository || !this.entityId) return;
+
+    try {
+      await this.callHistoryRepository.createCallRecord({
+        entity_id: this.entityId,
+        organization_id: this.organizationId,
+        call_sid: this.sessionId,
+        stream_sid: this.sessionId,
+        phone_from: 'web',
+        phone_to: 'web',
+        call_start: this.callStartTime.toISOString(),
+        call_status: 'in-progress',
+        call_type: 'web'
+      });
+      logger.success('createCallRecord', 'Call record created', { sessionId: this.sessionId });
+    } catch (error) {
+      logger.error('createCallRecord', error, { sessionId: this.sessionId });
+    }
+  }
+
+  /**
+   * End session and cleanup
+   */
+  async endSession(reason) {
+    if (this.isCleanedUp) return;
+    this.isCleanedUp = true;
+
+    logger.info('endSession', 'Ending session', { sessionId: this.sessionId, reason });
+
+    try {
+      // Extract data before cleanup
+      const capturedData = this.dataCaptureService?.getFormattedData() || {};
+      const tokenUsage = this.openaiMessageHandler?.getTokenUsage() || null;
+
+      // Send session ended to browser
+      this.sendToBrowser({
+        type: 'session.ended',
+        reason: reason
+      });
+
+      // Close browser WebSocket
+      if (this.browserWs) {
+        try { this.browserWs.close(); } catch (_e) { /* ignore */ }
+        this.browserWs = null;
+      }
+
+      // Close OpenAI WebSocket
+      if (this.openaiMessageHandler) {
+        this.openaiMessageHandler.close();
+        this.openaiMessageHandler = null;
+      }
+      if (this.openaiWs) {
+        try { this.openaiWs.close(); } catch (_e) { /* ignore */ }
+        this.openaiWs = null;
+      }
+
+      // Process post-call data (recording, transcript, summary)
+      const postCallData = await this.processPostCallData(tokenUsage);
+
+      // Update call history with all data
+      await this.updateCallEnd(reason, capturedData, tokenUsage, postCallData);
+
+      logger.success('endSession', 'Session ended', { sessionId: this.sessionId });
+
+    } catch (error) {
+      logger.error('endSession', error, { sessionId: this.sessionId });
+    } finally {
+      this.cleanup();
+    }
+  }
+
+  /**
+   * Process post-call data: recording, transcript, summary
+   */
+  async processPostCallData(tokenUsage) {
+    const result = {
+      audioFiles: null,
+      transcript: null,
+      transcriptCost: 0,
+      summary: null,
+      summaryCost: 0
+    };
+
+    // 1. Save audio recording
+    if (this.conversationRecorder) {
+      try {
+        logger.info('processPostCallData', 'Saving audio recording', { sessionId: this.sessionId });
+        result.audioFiles = await this.conversationRecorder.saveConversation();
+
+        // 2. Generate transcript if we have audio
+        if (result.audioFiles?.combined && this.env.OPENAI_API_KEY && this.env.R2_BUCKET) {
+          try {
+            logger.info('processPostCallData', 'Generating transcript', { sessionId: this.sessionId });
+
+            const wavBuffer = await this.conversationRecorder.getCombinedWavBuffer();
+            if (wavBuffer) {
+              const transcriptService = new TranscriptService(this.env.OPENAI_API_KEY, this.env.R2_BUCKET);
+              const transcriptResult = await transcriptService.generateAndSave(this.sessionId, wavBuffer);
+
+              result.transcript = transcriptResult.key;
+              result.transcriptText = transcriptResult.text;
+              result.transcriptCost = transcriptResult.cost;
+
+              logger.success('processPostCallData', 'Transcript generated', {
+                sessionId: this.sessionId,
+                cost: result.transcriptCost
+              });
+
+              // 3. Generate summary from transcript
+              if (transcriptResult.text) {
+                try {
+                  logger.info('processPostCallData', 'Generating summary', { sessionId: this.sessionId });
+
+                  const summaryService = new SummaryService(this.env.OPENAI_API_KEY, this.env.R2_BUCKET);
+                  const summaryResult = await summaryService.generateAndSave(this.sessionId, transcriptResult.text);
+
+                  if (summaryResult) {
+                    result.summary = summaryResult.key;
+                    result.summaryText = summaryResult.summary;
+                    result.summaryCost = summaryResult.cost;
+
+                    logger.success('processPostCallData', 'Summary generated', {
+                      sessionId: this.sessionId,
+                      cost: result.summaryCost
+                    });
+                  }
+                } catch (summaryError) {
+                  logger.error('processPostCallData', summaryError, {
+                    message: 'Failed to generate summary',
+                    sessionId: this.sessionId
+                  });
+                }
+              }
+            }
+          } catch (transcriptError) {
+            logger.error('processPostCallData', transcriptError, {
+              message: 'Failed to generate transcript',
+              sessionId: this.sessionId
+            });
+          }
+        }
+      } catch (recordingError) {
+        logger.error('processPostCallData', recordingError, {
+          message: 'Failed to save recording',
+          sessionId: this.sessionId
+        });
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * Update call history when call ends
+   */
+  async updateCallEnd(reason, capturedData, tokenUsage, postCallData) {
+    if (!this.callHistoryRepository || !this.callStartTime) return;
+
+    try {
+      const callEnd = new Date();
+      const callDuration = Math.floor((callEnd - this.callStartTime) / 1000);
+      const callStatus = reason === 'ai_ended' || reason === 'user_hangup' ? 'completed' : 'failed';
+
+      // Calculate costs
+      const realtimeCost = calculateRealtimeCost(tokenUsage);
+      const openaiCost = realtimeCost.total_cost;
+      const transcriptCost = postCallData?.transcriptCost || 0;
+      const summaryCost = postCallData?.summaryCost || 0;
+
+      await this.callHistoryRepository.updateCallEnd(this.sessionId, {
+        call_end: callEnd.toISOString(),
+        call_duration: callDuration,
+        call_status: callStatus,
+        call_audio: postCallData?.audioFiles?.combined || null,
+        call_transcript: postCallData?.transcript || null,
+        call_summary: postCallData?.summary || null,
+        openai_tokens: tokenUsage,
+        openai_cost: openaiCost,
+        transcript_cost: transcriptCost,
+        outcome_cost: summaryCost,
+        captured_data: capturedData
+      });
+
+      logger.success('updateCallEnd', 'Call history updated', {
+        sessionId: this.sessionId,
+        duration: callDuration,
+        status: callStatus,
+        openaiCost,
+        transcriptCost,
+        summaryCost,
+        totalCost: openaiCost + transcriptCost + summaryCost
+      });
+
+    } catch (error) {
+      logger.error('updateCallEnd', error, { sessionId: this.sessionId });
+    }
+  }
+
+  /**
+   * Cleanup resources
+   */
+  cleanup() {
+    if (this.dataCaptureService) {
+      this.dataCaptureService.clear();
+      this.dataCaptureService = null;
+    }
+    if (this.conversationRecorder) {
+      this.conversationRecorder.clear();
+      this.conversationRecorder = null;
+    }
+    this.isWarmed = false;
+    this.isConnected = false;
+  }
+
+  /**
+   * Send message to browser
+   */
+  sendToBrowser(message) {
+    if (this.browserWs && this.browserWs.readyState === 1) {
+      this.browserWs.send(JSON.stringify(message));
+    }
+  }
+
+  /**
+   * Get session status
+   */
+  handleStatus() {
+    return new Response(JSON.stringify({
+      sessionId: this.sessionId,
+      entityId: this.entityId,
+      isWarmed: this.isWarmed,
+      isConnected: this.isConnected,
+      hasBrowserWs: !!this.browserWs,
+      hasOpenAI: !!this.openaiWs
+    }), {
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+}

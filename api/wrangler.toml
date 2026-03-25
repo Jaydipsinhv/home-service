@@ -1,0 +1,77 @@
+name = "home-services-dev"
+main = "app.ts"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
+
+[dev]
+port = 8787
+local_protocol = "http"
+
+# D1 Database
+[[d1_databases]]
+binding = "DB"
+database_name = "home-services-db"
+database_id = "local"
+
+# R2 Storage for call recordings
+[[r2_buckets]]
+binding = "R2_BUCKET"
+bucket_name = "home-services-recordings"
+
+# Durable Objects for WebSocket call sessions
+[[durable_objects.bindings]]
+name = "CALL_SESSION"
+class_name = "CallSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CallSession"]
+
+[vars]
+ENVIRONMENT = "development"
+JWT_ISSUER = "home-services"
+JWT_EXPIRY = "3600"
+
+# Secrets are stored in .dev.vars for local development:
+# - JWT_SECRET
+# - ALLOWED_ORIGINS
+# - API_BASE_URL
+# - DEEPGRAM_API_KEY (optional - enables parallel ASR via Deepgram)
+# - ELEVENLABS_API_KEY (optional - enables low-latency TTS via ElevenLabs)
+# - ELEVENLABS_VOICE_ID (ElevenLabs voice ID)
+
+[observability.logs]
+enabled = true
+
+[env.staging]
+name = "home-services-api-staging"
+
+[env.staging.vars]
+ENVIRONMENT = "staging"
+JWT_ISSUER = "home-services"
+JWT_EXPIRY = "3600"
+AI_PROVIDER = "openai"
+OPENAI_VOICE = "shimmer"
+GEMINI_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
+GEMINI_VOICE = "Leda"
+OPENAI_MODEL="gpt-realtime-mini"
+DEEPGRAM_MODEL = "flux-general-en"
+ELEVENLABS_MODEL = "eleven_flash_v2_5"
+USE_ELEVENLABS = "false"
+ENABLE_POST_CALL_PROCESSING = "true"
+
+# TODO: Create these Cloudflare resources before first staging deploy:
+#   wrangler d1 create home-services-db-staging
+#   wrangler r2 bucket create home-services-recordings-staging
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "home-services-db-staging"
+database_id = "REPLACE_WITH_NEW_D1_ID"
+
+[[env.staging.r2_buckets]]
+binding = "R2_BUCKET"
+bucket_name = "home-services-recordings-staging"
+
+[[env.staging.durable_objects.bindings]]
+name = "CALL_SESSION"
+class_name = "CallSession"

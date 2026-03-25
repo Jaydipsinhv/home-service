@@ -1,0 +1,64 @@
+name: DB Migration (Staging)
+
+on:
+  workflow_dispatch:
+    inputs:
+      migration:
+        description: 'Migration to run (e.g., schema, seed-trades, seed-flows, seed-org-example, or migrations/001_add_call_events)'
+        required: true
+        type: choice
+        options:
+          - schema
+          - seed-trades
+          - seed-flows
+          - seed-org-example
+          - all-seeds
+      confirm:
+        description: 'Type "yes" to confirm'
+        required: true
+        type: string
+
+jobs:
+  migrate:
+    name: Run D1 Migration
+    runs-on: ubuntu-latest
+    if: github.event.inputs.confirm == 'yes'
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run migration — ${{ github.event.inputs.migration }}
+        run: |
+          case "${{ github.event.inputs.migration }}" in
+            schema)
+              npx wrangler d1 execute home-services-db-staging --remote --file=./schemas/schema.sql
+              ;;
+            seed-trades)
+              npx wrangler d1 execute home-services-db-staging --remote --file=./schemas/seed-trades.sql
+              ;;
+            seed-flows)
+              npx wrangler d1 execute home-services-db-staging --remote --file=./schemas/seed-flows.sql
+              ;;
+            seed-org-example)
+              npx wrangler d1 execute home-services-db-staging --remote --file=./schemas/seed-org-example.sql
+              ;;
+            all-seeds)
+              echo "Running all seeds in order..."
+              npx wrangler d1 execute home-services-db-staging --remote --file=./schemas/seed-trades.sql
+              npx wrangler d1 execute home-services-db-staging --remote --file=./schemas/seed-flows.sql
+              ;;
+          esac
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
