@@ -1,8 +1,8 @@
-# Loqua
+# Home Service
 
 **Multi-trade home services voice agent** that handles job booking, appointment management, and customer interactions via phone — powered by real-time voice AI.
 
-Loqua's voice agent ("Alex") can book jobs, look up appointments, reschedule, and cancel — for any home service trade (electrical, plumbing, HVAC, etc.). Adding a new trade requires only seed data, no code changes.
+Home Service's voice agent ("Alex") can book jobs, look up appointments, reschedule, and cancel — for any home service trade (electrical, plumbing, HVAC, etc.). Adding a new trade requires only seed data, no code changes.
 
 ## Tech Stack
 
